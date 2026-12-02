@@ -109,10 +109,23 @@ builds under another id. `discardEngine(engine)`, a pauser's, sets a pending eng
 for one deployed by an operator key that is no longer trusted.
 
 `core` is the canonical `EarnFactory.DeployParams` with `engine` left zero. `core.owner` becomes the
-EarnVault's operator and the engine's owner. `core.transferPolicyId` is attached as given, with zero
-meaning unrestricted; a nonzero `newTransferPolicyAdmin` instead creates a TIP-403 whitelist
-administered by that address and attaches it. A protected stack is unusable until its policy's
-administrator authorizes the [required members](access.md#required-members).
+EarnVault's operator and the engine's owner.
+
+**Every stack's EarnShare carries a TIP-403 whitelist.** A build names it one of two ways:
+
+- `core.transferPolicyId` names an existing whitelist, with `newTransferPolicyAdmin` zero; or
+- a nonzero `newTransferPolicyAdmin` creates a whitelist administered by that address and attaches
+  it, with `core.transferPolicyId` zero.
+
+The factory refuses anything else. Zero with no new administrator, or policy `1`, would leave the
+stack open to every account (`OpenTransferPolicy`). An existing policy must exist and be a whitelist
+(`TransferPolicyNotWhitelist`), and its administrator must be an account other than zero and the
+factory (`InvalidTransferPolicyAdmin`), because nobody could add or remove an account on such a list.
+The factory holds no default list and does not fix who administers one: the operator supplies it for
+each stack. `EarnFactory` sets an EarnShare's policy once, so a stack keeps the list it was built
+with, and its administrator removes an account by taking it off that list. A stack is unusable until
+its policy's administrator authorizes the [required members](access.md#required-members).
+
 The factory passes `core.controls.migrationMode` through to `EarnFactory`: select
 `OperatorEnabled` at deployment if the EarnVault may later move its whole pool to another Engine.
 That choice cannot change afterward. For a production vault, set `core.owner` to its governance
@@ -130,12 +143,13 @@ role and never afterwards:
 - a stack that was handed on migrates through this factory only while the administrator has pointed
   the rule at its new owner.
 
-**The rule fixes who administers a stack, not what a stack admits.** The fees, controls, rate age
-bound and transfer policy stay the operator's choice. An engine's deposits and exits skip the Teller's
-share lock, so a stack with no fees and an open transfer policy lets any depositor enter before a rate
-update and leave after it, at the other holders' expense, whoever owns it. A leaked operator key can
-still build such a stack for the required owner. Bounding that needs each stack's settings reviewed
-or approved off this contract, and a pause when the key is in doubt.
+**The two rules fix who administers a stack and that it has a list, not who is on the list.** The
+fees, controls, rate age bound and the choice of whitelist stay the operator's. An engine's deposits
+and exits skip the Teller's share lock, so an account a stack admits can enter before a rate update
+and leave after it, at the other holders' expense, whoever owns the stack. No stack admits every
+account, and a listed account that does this can be taken off the list. A leaked operator key can
+still build a stack for the required owner on a list the attacker administers. Bounding that needs
+each stack's settings reviewed or approved off this contract, and a pause when the key is in doubt.
 
 The factory builds nothing, not even a pending engine, until the administrator names it on the
 granter (`AuthorizerNotBound`). It
@@ -153,7 +167,7 @@ fixture TIP-20 factory and Veda modules, against the 30M per-transaction cap:
 
 | Build                               | Teller that gates callers | Teller with separate account admission and a steward |
 | ----------------------------------- | ------------------------- | ---------------------------------------------------- |
-| `createStack`, vault with a Queue   | 30.3M                     | 30.5M                                                |
+| `createStack`, vault with a Queue   | 30.3M                     | 30.6M                                                |
 | `createStack`, immediate-only vault | 24.5M                     | 24.5M                                                |
 | `deployEngine`                      | 14.7M                     | 14.7M                                                |
 | `finalizeStack`, vault with a Queue | 15.7M                     | 16.0M                                                |
@@ -364,7 +378,11 @@ only for the tuple currently published.
 ### Moving an existing stack onto the vault
 
 The destination vault's factory can prepare a replacement Engine for an existing EarnVault without
-deploying another EarnVault, EarnShare or EarnFees:
+deploying another EarnVault, EarnShare or EarnFees. The stack keeps its EarnShare, and with it the
+transfer policy it was built with, so the existing stack is held to the
+[rule for a new one](#stack-factory): `deployMigrationEngine` and `finalizeMigrationEngine` refuse an
+EarnVault whose EarnShare is open or carries no administered whitelist. A stack built open cannot be
+brought in; build a new stack and move its holders instead.
 
 1. The factory operator calls `deployMigrationEngine(jobId, engineParams, existingEarnVault)`.
    The Engine is committed to that EarnVault, factory-owned, unbound and unauthorized. An ordinary
@@ -444,21 +462,21 @@ directly. The factory's own records do not change.
 None of these contracts is the vault's owner or can reach `manage`, `enter`, `exit`, `setAuthority`
 or `transferOwnership` on it.
 
-| If this fails                 | Worst case                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Operator key leaks            | Stacks with an owner, fees, controls, rate age bound and transfer policy of the attacker's choice. Their deposits and exits skip the Teller's share lock, so their owner can enter before a rate update and leave after it, which dilutes every holder of the BoringVault. Also forwarding solvers for existing stacks, which settle nothing until an engine's owner admits them. No role, no registry, no other stack's settings, no custody. |
-| Factory has a bug             | A role for an address that is not a genuine engine or forwarding solver: the same access as above, and for a forwarder, solving requests on the vault's Queue                                                                                                                                                                                                                                                                                  |
-| Role granter has a bug        | Any role to anyone, which is custody of the vault. Nothing bounds it but its code.                                                                                                                                                                                                                                                                                                                                                             |
-| Forwarder steward's owner     | The solvers on every forwarder it owns, their treasuries and their surplus. A solver it approves can trigger settlement, which pays request owners through their engines. No custody of the vault.                                                                                                                                                                                                                                             |
-| A solver key leaks or is lost | Leaked: settlements at a time of the holder's choosing, paid as recorded. Lost: queued exits wait, and can pass their deadline, until the steward's owner lists another solver and each forwarder is seeded.                                                                                                                                                                                                                                   |
-| Pauser is compromised         | Every stack revoked and registrations paused until the administrator restores them. No funds move.                                                                                                                                                                                                                                                                                                                                             |
-| A stack's owner               | Malicious: misuse of that engine's settings, as for any Veda stack ([Veda](veda.md#vedaengine)), and undoing a pauser's revocation of its own migratable stack ([incidents](#incidents)), which is why it is assumed to be the administrator. Unresponsive: its stack stays on replaced modules after a publication. No other stack is affected.                                                                                               |
-| Administrator                 | Unchanged in power. One publication is offered to every stack, and each stack's owner activates it.                                                                                                                                                                                                                                                                                                                                            |
+| If this fails                 | Worst case                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Operator key leaks            | Stacks with an owner, fees, controls, rate age bound and whitelist of the attacker's choice, the whitelist one it may administer itself. Their deposits and exits skip the Teller's share lock, so their owner can enter before a rate update and leave after it, which dilutes every holder of the BoringVault. Also forwarding solvers for existing stacks, which settle nothing until an engine's owner admits them. No role, no registry, no other stack's settings, no custody. |
+| Factory has a bug             | A role for an address that is not a genuine engine or forwarding solver: the same access as above, and for a forwarder, solving requests on the vault's Queue                                                                                                                                                                                                                                                                                                                        |
+| Role granter has a bug        | Any role to anyone, which is custody of the vault. Nothing bounds it but its code.                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Forwarder steward's owner     | The solvers on every forwarder it owns, their treasuries and their surplus. A solver it approves can trigger settlement, which pays request owners through their engines. No custody of the vault.                                                                                                                                                                                                                                                                                   |
+| A solver key leaks or is lost | Leaked: settlements at a time of the holder's choosing, paid as recorded. Lost: queued exits wait, and can pass their deadline, until the steward's owner lists another solver and each forwarder is seeded.                                                                                                                                                                                                                                                                         |
+| Pauser is compromised         | Every stack revoked and registrations paused until the administrator restores them. No funds move.                                                                                                                                                                                                                                                                                                                                                                                   |
+| A stack's owner               | Malicious: misuse of that engine's settings, as for any Veda stack ([Veda](veda.md#vedaengine)), and undoing a pauser's revocation of its own migratable stack ([incidents](#incidents)), which is why it is assumed to be the administrator. Unresponsive: its stack stays on replaced modules after a publication. No other stack is affected.                                                                                                                                     |
+| Administrator                 | Unchanged in power. One publication is offered to every stack, and each stack's owner activates it.                                                                                                                                                                                                                                                                                                                                                                                  |
 
-Each stack picks its own EarnShare transfer policy; a vault-level rule is not inherited. Registration
-must never be opened to everyone, for that reason and for the share-lock exposure above. The
-BoringVault's deposit cap is shared by all its stacks; each EarnVault's `maxManagedAssets` is the
-per-stack limit.
+Each stack's EarnShare carries the whitelist the operator named when it built the stack; a
+vault-level rule is not inherited, and two stacks may name the same list. Registration must never be
+opened to everyone, for that reason and for the share-lock exposure above. The BoringVault's deposit
+cap is shared by all its stacks; each EarnVault's `maxManagedAssets` is the per-stack limit.
 
 ## Tests
 
