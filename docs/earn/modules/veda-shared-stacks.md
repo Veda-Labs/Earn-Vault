@@ -7,8 +7,9 @@ the forwarding solvers' solver list. Every stack runs the released `VedaEngine` 
 `VedaForwardingSolver`, unmodified. Valuation, immediate and queued exits, request data, periphery
 rotation and stale reports are the [Veda engine](veda.md)'s and are not repeated here.
 
-None of the contracts on this page is audited ([audits](../audit/README.md#scope)). The engine and
-the forwarding solver they deploy are the audited ones. The profile lifecycle (`pnpm earn`) neither
+0xMacro reviewed the contracts on this page
+([audits](../audit/README.md#veda-shared-vault-stack-review)). The engine and the forwarding solver
+they deploy are in the Sigma Prime PropAMM & Earn review. The profile lifecycle (`pnpm earn`) neither
 deploys nor inspects a stack built here: its Veda inspection requires an engine's registry to name
 that one engine, and a `VedaVaultRegistry` [names its caller](#vault-registry).
 
