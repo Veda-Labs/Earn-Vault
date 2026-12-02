@@ -399,7 +399,10 @@ contract VedaStackFactory {
     }
 
     /// @notice Second half: builds the rest of the stack around an engine from {deployEngine}.
-    /// @dev Parameters as in {createStack}.
+    /// @dev Parameters as in {createStack}. Only the operator that deployed the engine finishes it:
+    ///      one left pending by an operator that has since been replaced is refused
+    ///      (`CandidateOperatorReplaced`), because its deployer chose its name, symbol and rate age
+    ///      bound. Its job id stays used, so the new operator builds under another id.
     function finalizeStack(address engine, EarnFactory.DeployParams calldata core, address newTransferPolicyAdmin)
         external
         onlyOperator
@@ -740,6 +743,12 @@ contract VedaStackFactory {
         if (record.status != EngineStatus.Pending) revert EngineNotPending(engine);
         address reservedTarget = migrationTargetOf[engine];
         if (reservedTarget != address(0)) revert MigrationTargetReserved(engine, reservedTarget);
+        // An engine fixed its name, symbol and rate age bound when it was deployed, and its deployer
+        // chose them. One left pending by an operator that has since been replaced is never finished,
+        // as for a migration candidate; the caller is the current operator, so this also means the
+        // record's creator stays the account that deployed the engine.
+        address creator = record.creator;
+        if (creator != operator) revert CandidateOperatorReplaced(engine, creator, operator);
         if (core.engine != address(0)) revert EngineMustBeUnset(core.engine);
         // An engine left with this factory as its owner could never be administered.
         if (core.owner == address(this)) revert FactoryCannotBeOwner();
@@ -785,7 +794,6 @@ contract VedaStackFactory {
         record.earnShare = earnShare;
         record.earnFees = address(earnFees_);
         record.forwarder = forwarder;
-        record.creator = msg.sender;
 
         _authorizeEngine(engine);
         if (forwarder != address(0)) _authorizeForwarder(forwarder);

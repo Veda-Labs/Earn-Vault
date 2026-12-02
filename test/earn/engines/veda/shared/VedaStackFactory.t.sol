@@ -1649,6 +1649,48 @@ abstract contract VedaStackFactoryBehavior is VedaStackTestBase {
         }
     }
 
+    function testAPendingEngineFromAReplacedOperatorIsNeverFinalized() public {
+        address newOperator = makeAddr("new factory operator");
+
+        // A leaked operator key leaves an engine behind under the id the service will use next, with
+        // a rate age bound that never refuses a stale rate. It is inert until someone finishes it.
+        VedaStackFactory.EngineParams memory planted = _engineParams();
+        planted.maxRateAge = type(uint64).max;
+        bytes32 job = keccak256("next-customer");
+        vm.prank(operator);
+        address engine = factory.deployEngine(job, planted);
+
+        vm.prank(pauser);
+        factory.pauseRegistrations();
+        vm.startPrank(admin);
+        factory.setOperator(newOperator);
+        factory.resumeRegistrations();
+        vm.stopPrank();
+
+        // The new operator is told the job was built, and cannot adopt what the old key deployed.
+        vm.startPrank(newOperator);
+        vm.expectRevert(abi.encodeWithSelector(VedaStackFactory.JobAlreadyBuilt.selector, job, engine));
+        factory.deployEngine(job, _engineParams());
+        vm.expectRevert(
+            abi.encodeWithSelector(VedaStackFactory.CandidateOperatorReplaced.selector, engine, operator, newOperator)
+        );
+        factory.finalizeStack(engine, _coreParams(STACK_A), address(0));
+        vm.stopPrank();
+        VedaStackFactory.StackRecord memory record = factory.stack(engine);
+        assertEq(uint256(record.status), uint256(VedaStackFactory.EngineStatus.Pending));
+        assertEq(record.creator, operator);
+        assertFalse(rolesAuthority.doesUserHaveRole(engine, EARN_ENGINE_ROLE));
+
+        // It builds the stack under another id, with its own settings, and is recorded as its creator.
+        vm.startPrank(newOperator);
+        address fresh = factory.deployEngine(keccak256("next-customer-2"), _engineParams());
+        factory.finalizeStack(fresh, _coreParams(STACK_A), address(0));
+        vm.stopPrank();
+        assertEq(factory.stack(fresh).creator, newOperator);
+        assertEq(VedaEngine(fresh).maxRateAge(), _engineParams().maxRateAge);
+        assertTrue(rolesAuthority.doesUserHaveRole(fresh, EARN_ENGINE_ROLE));
+    }
+
     function testACandidateFromAReplacedOperatorIsNeverFinalized() public {
         address attacker = makeAddr("attacker");
         address newOperator = makeAddr("new factory operator");

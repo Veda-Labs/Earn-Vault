@@ -101,8 +101,12 @@ or `deployEngine` under the same id reverts (`JobAlreadyBuilt`), whatever its ot
 `engineOf(jobId)` says which engine the first one built, so a build that is sent twice lands once and
 a caller can tell whether its build landed. A build that reverted leaves its id free. The id commits
 to no settings and is the operator's to use, so a caller told its job was already built reads that
-engine's settings and stack owner before adopting it. `discardEngine(engine)`, a pauser's, sets a
-pending engine aside for good, for one deployed by an operator key that is no longer trusted.
+engine's settings and stack owner before adopting it. Only the operator that deployed an engine
+finishes it: `finalizeStack` refuses one left pending by an operator that has since been replaced
+(`CandidateOperatorReplaced`), because its deployer chose its name, symbol and rate age bound, and
+`stack(engine).creator` always names that deployer. Its job id stays used, so the new operator
+builds under another id. `discardEngine(engine)`, a pauser's, sets a pending engine aside for good,
+for one deployed by an operator key that is no longer trusted.
 
 `core` is the canonical `EarnFactory.DeployParams` with `engine` left zero. `core.owner` becomes the
 EarnVault's operator and the engine's owner. `core.transferPolicyId` is attached as given, with zero
@@ -328,8 +332,8 @@ only for the tuple currently published.
 - If the operator key leaks, call `pauseRegistrations`, revoke the stacks and prepared migration
   candidates built by that key, discard every pending engine (`engineAt`, `stack(engine).status`),
   and have the administrator replace the operator before resuming. Replacing the operator also
-  retires its migration candidates: one deployed by a former operator is never finalized
-  (`CandidateOperatorReplaced`).
+  retires everything it left pending: neither a pending engine nor a migration candidate deployed
+  by a former operator is ever finalized (`CandidateOperatorReplaced`).
 - To stop one stack, call `revokeEngine` on the engine its EarnVault names now (`EarnVault.engine()`),
   which after a migration is not the engine in `StackCreated`. Also revoke any migration candidate
   already prepared for it and any engine it migrated away from that still holds the role. A stack
