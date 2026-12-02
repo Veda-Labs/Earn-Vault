@@ -305,7 +305,25 @@ to all of them means naming each one from the factory's `ForwarderDeployed` even
 
 Deploy the registry, role granter, factory and optional forwarder steward, then review their code,
 addresses, role IDs, and pinned code hashes. Check the existing RolesAuthority authority before
-replacing it. In one vault administrator batch:
+replacing it.
+
+**The factory's code hash checks enforce nothing by themselves.** Its constructor takes each pinned
+address and that address's hash from the same deployer, so it only catches a hash that does not
+belong to its address. Before the administrator names a factory, compare each stored hash with the
+runtime code hash of the same contract in the release being deployed, built with the release's
+compiler settings:
+
+| Factory field               | Compare with the release's                                    |
+| --------------------------- | ------------------------------------------------------------- |
+| `earnFactoryCodeHash`       | `EarnFactory`, as deployed at the chain's canonical address   |
+| `engineDeployerCodeHash`    | `VedaEngineDeployer`                                          |
+| `forwarderDeployerCodeHash` | `VedaForwardingSolverDeployer`                                |
+| `forwarderStewardCodeHash`  | `VedaForwarderSteward`, when `forwarderOwnerIsSteward` is set |
+
+A steward's code hash says nothing about its constructor arguments: read its `owner()` and
+`solvers()` as well.
+
+In one vault administrator batch:
 
 1. Publish the live Teller, optional Queue and stock solver, and Accountant in the registry.
 2. Give the Engine role the Teller's `bulkDeposit` and `bulkWithdraw` capabilities. If the vault has a

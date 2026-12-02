@@ -330,8 +330,11 @@ contract VedaStackFactory {
         } else if (config.forwarderStewardCodeHash != bytes32(0)) {
             revert InvalidFactoryWiring(config.forwarderOwner);
         }
-        // Each pinned contract is named by address and by the code hash its deployer states, which is
-        // what a reviewer compares with the release. The hashes cannot be wrong for these addresses.
+        // Each pinned contract is named by address and by the code hash its deployer states. Both come
+        // from the same config, so these checks catch a hash that does not belong to its address and
+        // enforce nothing else: the stored hashes record what was pinned, for a reviewer to compare
+        // with the release's hashes before the administrator names this factory. A steward's hash
+        // says nothing about its owner or its solver list, which are read from the steward itself.
         _requireCodeHash(address(config.earnFactory), config.earnFactoryCodeHash);
         _requireCodeHash(address(config.engineDeployer), config.engineDeployerCodeHash);
         _requireCodeHash(address(config.forwarderDeployer), config.forwarderDeployerCodeHash);
