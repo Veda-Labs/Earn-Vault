@@ -419,7 +419,7 @@ contract VedaStackFactory {
     ///      contract the deploying operator named. So this call is bounded as the operator's own
     ///      calls are: a candidate deployed by an operator that has since been replaced is never
     ///      finalized, the target's operator must be {requiredStackOwner} when one is set, and a
-    ///      stack this factory has revoked gets no candidate.
+    ///      target whose current engine this factory has revoked gets no candidate.
     function finalizeMigrationEngine(address engine) external nonReentrant returns (address forwarder) {
         if (registrationsPaused) revert RegistrationsPaused();
         StackRecord storage record = _stacks[engine];
@@ -484,6 +484,16 @@ contract VedaStackFactory {
     ///         Existing queued requests can still settle if the settlement path remains authorized.
     /// @dev Reverts if the RolesAuthority refuses the role change. A public module function remains
     ///      callable, and a separate Teller admission policy, if any, is not changed here.
+    ///
+    ///      It revokes this engine and no other. A stack can have more than one engine holding the
+    ///      role: a prepared migration candidate, an engine its EarnVault migrated away from, or one
+    ///      built by another factory the administrator named. An EarnVault's operator chooses its
+    ///      engine, so the operator of a migratable stack can move an empty revoked stack onto one of
+    ///      those. This contract therefore assumes that a stack's owner is the vault's
+    ///      administrator, which {requiredStackOwner} fixes when a stack is built and when a
+    ///      candidate is finalized: only the account that could reinstate a stack can then undo its
+    ///      revocation. To stop a stack whose owner is someone else, revoke every engine and
+    ///      candidate bound to its EarnVault, on every named factory.
     function revokeEngine(address engine) external onlyPauser nonReentrant {
         StackRecord storage record = _stacks[engine];
         if (record.status != EngineStatus.Active) revert EngineNotActive(engine);
@@ -795,8 +805,9 @@ contract VedaStackFactory {
         if (oldEngine.code.length == 0 || IEarnEngine(oldEngine).earnVault() != earnVault) {
             revert InvalidMigrationSource(earnVault, oldEngine);
         }
-        // Revoking a stack stops the stack, not one engine of it: it gets no replacement here until
-        // the administrator reinstates it.
+        // A stack whose current engine this factory revoked gets no replacement here until the
+        // administrator reinstates it. This reads the engine the target names now, in this factory's
+        // own records: see {revokeEngine} for what that leaves to the stack's owner.
         if (_stacks[oldEngine].status == EngineStatus.Revoked) revert EngineNotActive(oldEngine);
         owner = target.operator();
         if (owner == address(0) || owner == address(this)) revert InvalidMigrationTarget(earnVault);

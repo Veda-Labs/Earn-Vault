@@ -296,8 +296,9 @@ replacing it. In one vault administrator batch:
    call.
 4. Set the RolesAuthority's external authority to the granter and name the factory.
 5. Give the vault's pause roles the factory's revoke, pause and discard functions.
-6. If every stack on the vault is to have one owner, call `factory.setRequiredStackOwner(owner)`.
-   Without it the operator key chooses each stack's owner.
+6. Call `factory.setRequiredStackOwner(owner)` with the vault's administrator. Without it the
+   operator key chooses each stack's owner, and a pauser's revocation of a stack holds only as far
+   as that owner lets it ([incidents](#incidents)).
 7. Call `granter.assertSetup(registry, factory)` to check the role-grant wiring and protected
    capabilities before the batch completes.
 
@@ -329,12 +330,29 @@ only for the tuple currently published.
   and have the administrator replace the operator before resuming. Replacing the operator also
   retires its migration candidates: one deployed by a former operator is never finalized
   (`CandidateOperatorReplaced`).
-- To stop one stack, call `revokeEngine`, and revoke any migration candidate already prepared for
-  it. A revoked stack gets no new candidate, and a pending one is not finalized for it
-  (`EngineNotActive`), until the administrator reinstates it. The granter removes its role. On a role-gated Teller this
-  stops deposits and immediate exits, and may stop queued requests and cancellations. If a bulk
-  function is public, role removal alone does not stop it. Check `canEngineUseTeller(engine)` after
-  revocation. A separate account-admission policy needs a separate removal action.
+- To stop one stack, call `revokeEngine` on the engine its EarnVault names now (`EarnVault.engine()`),
+  which after a migration is not the engine in `StackCreated`. Also revoke any migration candidate
+  already prepared for it and any engine it migrated away from that still holds the role. A stack
+  whose current engine is revoked gets no new candidate, and a pending one is not finalized for it
+  (`EngineNotActive`), until the administrator reinstates it.
+
+  **A revocation holds against everyone except the stack's own owner.** The factory revokes one
+  engine and keeps its records per factory, and an EarnVault's operator chooses its engine
+  (`migrateEngine`). The operator of an `OperatorEnabled` stack can therefore move an empty revoked
+  stack onto another engine that holds the role: a prepared candidate, an engine it migrated away
+  from, one that a second named factory built, or one prepared after a hop through an engine no
+  factory recorded. These contracts assume that the vault's administrator and every stack's owner
+  are the same timelock or multisig, which `setRequiredStackOwner` fixes when a stack is built and
+  when a candidate is finalized. Only the account that could reinstate a stack can then undo its
+  revocation. A stack [handed to another owner](#handing-a-stack-to-another-owner) is outside that
+  assumption: to stop it, revoke every engine and candidate bound to its EarnVault on every named
+  factory and keep registrations paused, or pause the Teller.
+
+  The granter removes the engine's role. On a role-gated Teller this stops deposits and immediate
+  exits, and may stop queued requests and cancellations. If a bulk function is public, role removal
+  alone does not stop it. Check `canEngineUseTeller(engine)` after revocation. A separate
+  account-admission policy needs a separate removal action.
+
 - To stop deposits but keep exits, the stack owner pauses EarnVault deposits. The vault-side
   `revokeEngine` is not a deposit-only control.
 - To stop the whole vault, pause the Teller.
@@ -430,7 +448,7 @@ or `transferOwnership` on it.
 | Forwarder steward's owner     | The solvers on every forwarder it owns, their treasuries and their surplus. A solver it approves can trigger settlement, which pays request owners through their engines. No custody of the vault.                                                                                                                                                                                                                                             |
 | A solver key leaks or is lost | Leaked: settlements at a time of the holder's choosing, paid as recorded. Lost: queued exits wait, and can pass their deadline, until the steward's owner lists another solver and each forwarder is seeded.                                                                                                                                                                                                                                   |
 | Pauser is compromised         | Every stack revoked and registrations paused until the administrator restores them. No funds move.                                                                                                                                                                                                                                                                                                                                             |
-| A stack's owner               | Malicious: misuse of that engine's settings, as for any Veda stack ([Veda](veda.md#vedaengine)). Unresponsive: its stack stays on replaced modules after a publication. No other stack is affected.                                                                                                                                                                                                                                            |
+| A stack's owner               | Malicious: misuse of that engine's settings, as for any Veda stack ([Veda](veda.md#vedaengine)), and undoing a pauser's revocation of its own migratable stack ([incidents](#incidents)), which is why it is assumed to be the administrator. Unresponsive: its stack stays on replaced modules after a publication. No other stack is affected.                                                                                               |
 | Administrator                 | Unchanged in power. One publication is offered to every stack, and each stack's owner activates it.                                                                                                                                                                                                                                                                                                                                            |
 
 Each stack picks its own EarnShare transfer policy; a vault-level rule is not inherited. Registration
