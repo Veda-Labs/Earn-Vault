@@ -36,6 +36,7 @@ contract VedaForwarderSteward is Ownable2Step, IVedaForwarderSteward {
     event ForwarderPruned(address indexed forwarder, address indexed solver);
 
     error OwnershipCannotBeRenounced();
+    error StewardCannotBeTreasury();
     error TooManySolvers();
     error ZeroAddress();
 
@@ -77,7 +78,10 @@ contract VedaForwarderSteward is Ownable2Step, IVedaForwarderSteward {
     }
 
     /// @notice Sets where `forwarder` sends rescued surplus.
+    /// @dev Never this contract: it cannot move tokens it holds, so surplus rescued here would be
+    ///      stranded. A factory refuses the same wiring when it is deployed.
     function setForwarderTreasury(VedaForwardingSolver forwarder, address newTreasury) external onlyOwner {
+        if (newTreasury == address(this)) revert StewardCannotBeTreasury();
         forwarder.setTreasury(newTreasury);
     }
 

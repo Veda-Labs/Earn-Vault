@@ -297,8 +297,9 @@ A solver can trigger a settlement and nothing else: the forwarder pays each requ
 its engine and keeps any surplus for its treasury. The steward's owner keeps the forwarders' other
 owner functions through `setForwarderTreasury`, `rescue`, `releaseForwarder` and `acceptForwarder`,
 and cannot renounce its ownership. The steward cannot move tokens it holds, so it is never a
-forwarder's treasury. It keeps no list of forwarders: applying a change to all of them means naming
-each one from the factory's `ForwarderDeployed` events.
+forwarder's treasury: a factory refuses that wiring when it is deployed, and `setForwarderTreasury`
+refuses it afterwards (`StewardCannotBeTreasury`). It keeps no list of forwarders: applying a change
+to all of them means naming each one from the factory's `ForwarderDeployed` events.
 
 ## Setup
 
