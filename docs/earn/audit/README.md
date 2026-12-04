@@ -2,7 +2,8 @@
 
 [Sigma Prime](https://sigmaprime.io) completed two security reviews of Earn in August 2026, and
 every Earn finding is resolved. The finalized reports are confidential; Tempo shares them under NDA
-(request them through security@tempo.xyz). Each report is authoritative for its own scope.
+(request them through security@tempo.xyz). 0xMacro reviewed the Veda shared-vault stack contracts
+separately. Each report is authoritative for its own scope.
 
 | Report                | Auditor     | Version | Date        |
 | --------------------- | ----------- | ------- | ----------- |
@@ -28,13 +29,29 @@ The Earn scope was:
 
 The review also covered the DirectPropAMM pool contract.
 
+## Veda shared-vault stack review
+
+0xMacro reviewed the [Veda shared-vault stack](../modules/veda-shared-stacks.md) contracts under
+`src/earn/engines/veda/shared/` (report Veda-110) at commit
+`eb0173b983031449fb99e5bcda12c4d7356149b6`:
+
+- `VedaStackFactory` and its two deployers in `VedaStackDeployers`
+- `VedaVaultRegistry`
+- `VedaRoleGranter`
+- `VedaForwarderSteward`
+
+They deploy the `VedaEngine` and `VedaForwardingSolver` of the PropAMM & Earn review, unmodified.
+Each of the report's five findings is fixed or acknowledged in the commits that follow the reviewed
+one: the fixes changed `VedaStackFactory` and `VedaForwarderSteward`, and the module page states the
+assumption behind each acknowledged finding.
+
 ## Scope
 
 Each report covers its listed components at the version it reviewed. Changes made after a report's
 review are not covered by it; `EarnVault`, `EarnFees`, `ERC4626Engine`, `SingleZoneEarnRouter`,
 `EarnContributionController`, and `EarnMerkleRewardDistributor` have all changed since.
 
-Neither report covers:
+No report covers:
 
 - `PropAMMEngine`, which is experimental;
 - `EarnRewardsFactory`, `EarnFactory`, and `ERC4626EngineFactory`;
