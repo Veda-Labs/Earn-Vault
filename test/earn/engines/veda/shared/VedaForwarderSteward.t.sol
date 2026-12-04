@@ -276,9 +276,14 @@ contract VedaForwarderStewardTest is VedaRoleStackTestBase {
         steward.releaseForwarder(forwarder, stranger);
         vm.stopPrank();
 
-        // Surplus left on a forwarder goes to its treasury, and only there.
+        // Surplus left on a forwarder goes to its treasury, and only there. The steward cannot move
+        // tokens it holds, so it is never that treasury.
         asset.mint(address(forwarder), 7e6);
         vm.startPrank(safe);
+        address treasuryBefore = forwarder.treasury();
+        vm.expectRevert(VedaForwarderSteward.StewardCannotBeTreasury.selector);
+        steward.setForwarderTreasury(forwarder, address(steward));
+        assertEq(forwarder.treasury(), treasuryBefore);
         steward.setForwarderTreasury(forwarder, newTreasury);
         steward.rescue(forwarder, address(asset), 7e6);
         assertEq(asset.balanceOf(newTreasury), 7e6);

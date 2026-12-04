@@ -78,6 +78,9 @@ abstract contract VedaStackTestBase is Test {
     address internal user = makeAddr("user");
     address internal receiver = makeAddr("receiver");
     address internal stranger = makeAddr("stranger");
+    /// @dev Administers `stackPolicyId`, the TIP-403 whitelist the fixture's stacks are built on.
+    address internal policyAdmin = makeAddr("policy admin");
+    uint64 internal stackPolicyId;
     /// @dev Stands for a `VedaEngine` already live on the vault, authorized the way they are today.
     address internal legacyEngine = makeAddr("legacy engine");
 
@@ -243,6 +246,8 @@ abstract contract VedaStackTestBase is Test {
         tip20Factory = new StackMockTip20Factory();
         earnFactory = new EarnFactory(address(tip20Factory), address(new EarnVault()), address(new EarnFees()));
         vm.etch(TIP403_REGISTRY_ADDRESS, address(new StackMockTip403Registry()).code);
+        // The factory builds no stack without a whitelist, so the fixture's stacks share this one.
+        stackPolicyId = StackMockTip403Registry(TIP403_REGISTRY_ADDRESS).createPolicy(policyAdmin, 0);
     }
 
     function _publish(AuthedTeller teller_, AuthedQueue queue_, AuthedSolver solver_) internal {
@@ -343,7 +348,7 @@ abstract contract VedaStackTestBase is Test {
             controls: EarnVaultTestDeployer.defaultControls(stackOwner),
             distributorConfig: DistributorConfig(address(0), 0),
             fees: earnVaultTestNoFees(),
-            transferPolicyId: 0
+            transferPolicyId: stackPolicyId
         });
     }
 

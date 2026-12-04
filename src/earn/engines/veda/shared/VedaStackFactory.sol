@@ -11,6 +11,9 @@ import {
 } from "../../../../interfaces/earn/engines/IVedaVaultRegistry.sol";
 import { ITIP403PolicyCreator } from "../../../../interfaces/external/tempo/ITIP403PolicyCreator.sol";
 import {
+    ALWAYS_ALLOW_POLICY_ID,
+    ITIP20PolicyAccess,
+    ITIP403Registry,
     TIP403_REGISTRY_ADDRESS,
     WHITELIST_POLICY_TYPE
 } from "../../../../interfaces/external/tempo/ITIP403Registry.sol";
@@ -60,10 +63,13 @@ import { VedaEngineDeployer, VedaForwardingSolverDeployer } from "./VedaStackDep
 ///      deposits and exits skip the Teller's share lock, so anyone a stack admits can enter before a
 ///      rate update and leave after it at the other holders' expense, and each stack picks its own
 ///      fees and EarnShare transfer policy. The operator chooses each stack's owner, fees, controls,
-///      rate age bound and transfer policy; this contract restricts only the owner, and only once the
-///      administrator has set {requiredStackOwner}. Fixing the owner fixes who administers a stack,
-///      not that exposure: a stack built for the required owner with no fees and an open transfer
-///      policy still admits everyone. That is the whole reach of a leaked
+///      rate age bound and transfer policy. This contract restricts two of those: the owner, once
+///      the administrator has set {requiredStackOwner}, and the transfer policy, always. A stack's
+///      EarnShare must carry a TIP-403 whitelist that someone administers, so no stack is open to
+///      every account and an account can be taken off a stack's list. This contract names no list of
+///      its own: the operator picks the list and so, through it, who administers it and who is on
+///      it. Neither rule removes that exposure from a stack the operator builds for itself. That is
+///      the whole reach of a leaked
 ///      operator key: stacks of its choosing, with that timing exposure, which dilutes every holder of
 ///      the BoringVault, and further forwarding solvers for existing stacks, which settle nothing until
 ///      an engine's owner admits them. It never reaches a role, the registry, another stack's settings
@@ -265,10 +271,12 @@ contract VedaStackFactory {
     error NotOperator(address caller);
     error NotPauser(address caller);
     error NotVaultAdmin(address caller);
+    error OpenTransferPolicy(uint64 transferPolicyId);
     error QueueUnavailable();
     error ReentrantCall();
     error RegistrationsPaused();
     error StackOwnerNotAllowed(address owner, address required);
+    error TransferPolicyNotWhitelist(uint64 transferPolicyId);
     error UnexpectedEarnVaultEngine(address earnVault, address expected, address actual);
     error ZeroAddress();
 
@@ -322,8 +330,11 @@ contract VedaStackFactory {
         } else if (config.forwarderStewardCodeHash != bytes32(0)) {
             revert InvalidFactoryWiring(config.forwarderOwner);
         }
-        // Each pinned contract is named by address and by the code hash its deployer states, which is
-        // what a reviewer compares with the release. The hashes cannot be wrong for these addresses.
+        // Each pinned contract is named by address and by the code hash its deployer states. Both come
+        // from the same config, so these checks catch a hash that does not belong to its address and
+        // enforce nothing else: the stored hashes record what was pinned, for a reviewer to compare
+        // with the release's hashes before the administrator names this factory. A steward's hash
+        // says nothing about its owner or its solver list, which are read from the steward itself.
         _requireCodeHash(address(config.earnFactory), config.earnFactoryCodeHash);
         _requireCodeHash(address(config.engineDeployer), config.engineDeployerCodeHash);
         _requireCodeHash(address(config.forwarderDeployer), config.forwarderDeployerCodeHash);
@@ -357,9 +368,11 @@ contract VedaStackFactory {
     /// @param engineParams The engine's name, symbol and rate age bound; EarnShare takes its name from them.
     /// @param core The canonical `EarnFactory` parameters. `core.engine` must be zero: this factory
     ///        supplies the engine. `core.owner` becomes the EarnVault's operator and the engine's owner.
-    /// @param newTransferPolicyAdmin Zero to use `core.transferPolicyId` as given (zero there means no
-    ///        restriction). Nonzero to create a new TIP-403 whitelist administered by that address and
-    ///        attach it; `core.transferPolicyId` must then be zero.
+    /// @param newTransferPolicyAdmin Zero to use `core.transferPolicyId` as given: it must then name an
+    ///        existing TIP-403 whitelist that has an administrator other than this contract. Nonzero to
+    ///        create a new TIP-403 whitelist administered by that address and attach it;
+    ///        `core.transferPolicyId` must then be zero. One of the two is required: a stack with no
+    ///        transfer restriction is refused (`OpenTransferPolicy`).
     function createStack(
         bytes32 jobId,
         EngineParams calldata engineParams,
@@ -399,7 +412,10 @@ contract VedaStackFactory {
     }
 
     /// @notice Second half: builds the rest of the stack around an engine from {deployEngine}.
-    /// @dev Parameters as in {createStack}.
+    /// @dev Parameters as in {createStack}. Only the operator that deployed the engine finishes it:
+    ///      one left pending by an operator that has since been replaced is refused
+    ///      (`CandidateOperatorReplaced`), because its deployer chose its name, symbol and rate age
+    ///      bound. Its job id stays used, so the new operator builds under another id.
     function finalizeStack(address engine, EarnFactory.DeployParams calldata core, address newTransferPolicyAdmin)
         external
         onlyOperator
@@ -418,8 +434,9 @@ contract VedaStackFactory {
     ///      The caller is whoever the target reports as its operator, and the target is whatever
     ///      contract the deploying operator named. So this call is bounded as the operator's own
     ///      calls are: a candidate deployed by an operator that has since been replaced is never
-    ///      finalized, the target's operator must be {requiredStackOwner} when one is set, and a
-    ///      stack this factory has revoked gets no candidate.
+    ///      finalized, the target's operator must be {requiredStackOwner} when one is set, a
+    ///      target whose current engine this factory has revoked gets no candidate, and neither does
+    ///      one whose EarnShare carries no administered whitelist.
     function finalizeMigrationEngine(address engine) external nonReentrant returns (address forwarder) {
         if (registrationsPaused) revert RegistrationsPaused();
         StackRecord storage record = _stacks[engine];
@@ -484,6 +501,16 @@ contract VedaStackFactory {
     ///         Existing queued requests can still settle if the settlement path remains authorized.
     /// @dev Reverts if the RolesAuthority refuses the role change. A public module function remains
     ///      callable, and a separate Teller admission policy, if any, is not changed here.
+    ///
+    ///      It revokes this engine and no other. A stack can have more than one engine holding the
+    ///      role: a prepared migration candidate, an engine its EarnVault migrated away from, or one
+    ///      built by another factory the administrator named. An EarnVault's operator chooses its
+    ///      engine, so the operator of a migratable stack can move an empty revoked stack onto one of
+    ///      those. This contract therefore assumes that a stack's owner is the vault's
+    ///      administrator, which {requiredStackOwner} fixes when a stack is built and when a
+    ///      candidate is finalized: only the account that could reinstate a stack can then undo its
+    ///      revocation. To stop a stack whose owner is someone else, revoke every engine and
+    ///      candidate bound to its EarnVault, on every named factory.
     function revokeEngine(address engine) external onlyPauser nonReentrant {
         StackRecord storage record = _stacks[engine];
         if (record.status != EngineStatus.Active) revert EngineNotActive(engine);
@@ -730,6 +757,12 @@ contract VedaStackFactory {
         if (record.status != EngineStatus.Pending) revert EngineNotPending(engine);
         address reservedTarget = migrationTargetOf[engine];
         if (reservedTarget != address(0)) revert MigrationTargetReserved(engine, reservedTarget);
+        // An engine fixed its name, symbol and rate age bound when it was deployed, and its deployer
+        // chose them. One left pending by an operator that has since been replaced is never finished,
+        // as for a migration candidate; the caller is the current operator, so this also means the
+        // record's creator stays the account that deployed the engine.
+        address creator = record.creator;
+        if (creator != operator) revert CandidateOperatorReplaced(engine, creator, operator);
         if (core.engine != address(0)) revert EngineMustBeUnset(core.engine);
         // An engine left with this factory as its owner could never be administered.
         if (core.owner == address(this)) revert FactoryCannotBeOwner();
@@ -754,6 +787,8 @@ contract VedaStackFactory {
             params.transferPolicyId = ITIP403PolicyCreator(TIP403_REGISTRY_ADDRESS)
                 .createPolicy(newTransferPolicyAdmin, WHITELIST_POLICY_TYPE);
             emit TransferPolicyCreated(params.transferPolicyId, newTransferPolicyAdmin);
+        } else {
+            _requireAdministeredWhitelist(core.transferPolicyId);
         }
 
         // The canonical core, around this engine and no other.
@@ -775,7 +810,6 @@ contract VedaStackFactory {
         record.earnShare = earnShare;
         record.earnFees = address(earnFees_);
         record.forwarder = forwarder;
-        record.creator = msg.sender;
 
         _authorizeEngine(engine);
         if (forwarder != address(0)) _authorizeForwarder(forwarder);
@@ -795,11 +829,30 @@ contract VedaStackFactory {
         if (oldEngine.code.length == 0 || IEarnEngine(oldEngine).earnVault() != earnVault) {
             revert InvalidMigrationSource(earnVault, oldEngine);
         }
-        // Revoking a stack stops the stack, not one engine of it: it gets no replacement here until
-        // the administrator reinstates it.
+        // A stack whose current engine this factory revoked gets no replacement here until the
+        // administrator reinstates it. This reads the engine the target names now, in this factory's
+        // own records: see {revokeEngine} for what that leaves to the stack's owner.
         if (_stacks[oldEngine].status == EngineStatus.Revoked) revert EngineNotActive(oldEngine);
         owner = target.operator();
         if (owner == address(0) || owner == address(this)) revert InvalidMigrationTarget(earnVault);
+        // A stack brought in from elsewhere is held to the rule for a new one. An EarnShare's policy
+        // is fixed when its core is built, so a stack built open is never brought in.
+        _requireAdministeredWhitelist(ITIP20PolicyAccess(target.earnShare()).transferPolicyId());
+    }
+
+    /// @dev Reverts unless `policyId` is an existing TIP-403 whitelist with an administrator that can
+    ///      act. Zero asks the core factory for no restriction and policy 1 always allows, so both
+    ///      are open. A list with no administrator, or with this contract as its administrator,
+    ///      could never have an account added or removed.
+    function _requireAdministeredWhitelist(uint64 policyId) private view {
+        if (policyId <= ALWAYS_ALLOW_POLICY_ID) revert OpenTransferPolicy(policyId);
+        ITIP403Registry tip403 = ITIP403Registry(TIP403_REGISTRY_ADDRESS);
+        if (!tip403.policyExists(policyId)) revert TransferPolicyNotWhitelist(policyId);
+        (uint8 policyType, address administrator) = tip403.policyData(policyId);
+        if (policyType != WHITELIST_POLICY_TYPE) revert TransferPolicyNotWhitelist(policyId);
+        if (administrator == address(0) || administrator == address(this)) {
+            revert InvalidTransferPolicyAdmin(administrator);
+        }
     }
 
     /// @dev Builds a forwarding solver for `engine` against the published Queue, Teller and stock

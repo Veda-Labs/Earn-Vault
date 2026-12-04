@@ -46,14 +46,21 @@ import { VedaRoleStackTestBase, VedaStackTestBase } from "../../../helpers/VedaS
 /// @dev An engine deployer that returns whatever it is told to, standing for a factory pinned to the
 ///      wrong deployer.
 /// @dev Not an EarnVault and from no EarnFactory: only the views the factory reads of a migration
-///      target. It names itself as its own source engine, so the reciprocal check passes.
+///      target. It names itself as its own source engine, so the reciprocal check passes, and as its
+///      own share token, reporting whatever transfer policy it was given.
 contract CounterfeitEarnVault {
     address public immutable asset;
     address public immutable operator;
+    uint64 public immutable transferPolicyId;
 
-    constructor(address asset_, address operator_) {
+    constructor(address asset_, address operator_, uint64 transferPolicyId_) {
         asset = asset_;
         operator = operator_;
+        transferPolicyId = transferPolicyId_;
+    }
+
+    function earnShare() external view returns (address) {
+        return address(this);
     }
 
     function engineMigrationMode() external pure returns (EngineMigrationMode) {
@@ -978,7 +985,7 @@ abstract contract VedaStackFactoryBehavior is VedaStackTestBase {
     function testTheFactoryCannotBeNamedAdministratorOfANewTransferPolicy() public {
         vm.prank(operator);
         vm.expectRevert(abi.encodeWithSelector(VedaStackFactory.InvalidTransferPolicyAdmin.selector, address(factory)));
-        factory.createStack(_nextJob(), _engineParams(), _coreParams(STACK_A), address(factory));
+        factory.createStack(_nextJob(), _engineParams(), _newPolicyParams(STACK_A), address(factory));
         assertEq(factory.engineCount(), 0);
     }
 
@@ -1625,7 +1632,7 @@ abstract contract VedaStackFactoryBehavior is VedaStackTestBase {
 
         // The operator key names a contract that is no EarnVault and reports the attacker as its
         // operator. Nothing proves what the target is, so the pin decides who may take the engine.
-        CounterfeitEarnVault counterfeit = new CounterfeitEarnVault(address(asset), attacker);
+        CounterfeitEarnVault counterfeit = new CounterfeitEarnVault(address(asset), attacker, stackPolicyId);
         vm.prank(operator);
         address candidate = factory.deployMigrationEngine(_nextJob(), _engineParams(), address(counterfeit));
         vm.prank(attacker);
@@ -1633,7 +1640,7 @@ abstract contract VedaStackFactoryBehavior is VedaStackTestBase {
         factory.finalizeMigrationEngine(candidate);
 
         // Naming the pinned owner instead leaves nobody but that owner able to finalize.
-        CounterfeitEarnVault borrowed = new CounterfeitEarnVault(address(asset), stackOwner);
+        CounterfeitEarnVault borrowed = new CounterfeitEarnVault(address(asset), stackOwner, stackPolicyId);
         vm.prank(operator);
         address second = factory.deployMigrationEngine(_nextJob(), _engineParams(), address(borrowed));
         vm.prank(attacker);
@@ -1649,6 +1656,48 @@ abstract contract VedaStackFactoryBehavior is VedaStackTestBase {
         }
     }
 
+    function testAPendingEngineFromAReplacedOperatorIsNeverFinalized() public {
+        address newOperator = makeAddr("new factory operator");
+
+        // A leaked operator key leaves an engine behind under the id the service will use next, with
+        // a rate age bound that never refuses a stale rate. It is inert until someone finishes it.
+        VedaStackFactory.EngineParams memory planted = _engineParams();
+        planted.maxRateAge = type(uint64).max;
+        bytes32 job = keccak256("next-customer");
+        vm.prank(operator);
+        address engine = factory.deployEngine(job, planted);
+
+        vm.prank(pauser);
+        factory.pauseRegistrations();
+        vm.startPrank(admin);
+        factory.setOperator(newOperator);
+        factory.resumeRegistrations();
+        vm.stopPrank();
+
+        // The new operator is told the job was built, and cannot adopt what the old key deployed.
+        vm.startPrank(newOperator);
+        vm.expectRevert(abi.encodeWithSelector(VedaStackFactory.JobAlreadyBuilt.selector, job, engine));
+        factory.deployEngine(job, _engineParams());
+        vm.expectRevert(
+            abi.encodeWithSelector(VedaStackFactory.CandidateOperatorReplaced.selector, engine, operator, newOperator)
+        );
+        factory.finalizeStack(engine, _coreParams(STACK_A), address(0));
+        vm.stopPrank();
+        VedaStackFactory.StackRecord memory record = factory.stack(engine);
+        assertEq(uint256(record.status), uint256(VedaStackFactory.EngineStatus.Pending));
+        assertEq(record.creator, operator);
+        assertFalse(rolesAuthority.doesUserHaveRole(engine, EARN_ENGINE_ROLE));
+
+        // It builds the stack under another id, with its own settings, and is recorded as its creator.
+        vm.startPrank(newOperator);
+        address fresh = factory.deployEngine(keccak256("next-customer-2"), _engineParams());
+        factory.finalizeStack(fresh, _coreParams(STACK_A), address(0));
+        vm.stopPrank();
+        assertEq(factory.stack(fresh).creator, newOperator);
+        assertEq(VedaEngine(fresh).maxRateAge(), _engineParams().maxRateAge);
+        assertTrue(rolesAuthority.doesUserHaveRole(fresh, EARN_ENGINE_ROLE));
+    }
+
     function testACandidateFromAReplacedOperatorIsNeverFinalized() public {
         address attacker = makeAddr("attacker");
         address newOperator = makeAddr("new factory operator");
@@ -1656,7 +1705,7 @@ abstract contract VedaStackFactoryBehavior is VedaStackTestBase {
 
         // A leaked operator key leaves candidates behind: one for a contract of its own, one for a
         // real stack. Both are inert, so there is nothing yet to revoke.
-        CounterfeitEarnVault counterfeit = new CounterfeitEarnVault(address(asset), attacker);
+        CounterfeitEarnVault counterfeit = new CounterfeitEarnVault(address(asset), attacker, stackPolicyId);
         vm.startPrank(operator);
         address planted = factory.deployMigrationEngine(_nextJob(), _engineParams(), address(counterfeit));
         address honest = factory.deployMigrationEngine(_nextJob(), _engineParams(), address(earnVault));
@@ -1798,13 +1847,8 @@ abstract contract VedaStackFactoryBehavior is VedaStackTestBase {
     // Transfer policy choice
     // ------------------------------------------------------------------
 
-    function testTransferPolicyIsNoneExistingOrNewWithAGivenAdministrator() public {
-        // None: the always-allow policy.
-        (,, StackMockShareToken open) = _createStack(STACK_A);
-        assertEq(open.transferPolicyId(), 1);
-
+    function testTransferPolicyIsAnExistingWhitelistOrANewOneWithAGivenAdministrator() public {
         // Existing: attached as given.
-        address policyAdmin = makeAddr("policy admin");
         uint64 existing = StackMockTip403Registry(TIP403_REGISTRY_ADDRESS).createPolicy(policyAdmin, 0);
         EarnFactory.DeployParams memory params = _coreParams(STACK_B);
         params.transferPolicyId = existing;
@@ -1818,7 +1862,7 @@ abstract contract VedaStackFactoryBehavior is VedaStackTestBase {
         emit TransferPolicyCreated(existing + 1, newAdmin);
         vm.prank(operator);
         (,, address freshShare) =
-            factory.createStack(_nextJob(), _engineParams(), _coreParams(keccak256("stack-c")), newAdmin);
+            factory.createStack(_nextJob(), _engineParams(), _newPolicyParams(keccak256("stack-c")), newAdmin);
         assertEq(StackMockShareToken(freshShare).transferPolicyId(), existing + 1);
         (uint8 policyType, address administrator) =
             StackMockTip403Registry(TIP403_REGISTRY_ADDRESS).policyData(existing + 1);
@@ -1831,6 +1875,101 @@ abstract contract VedaStackFactoryBehavior is VedaStackTestBase {
         vm.prank(operator);
         vm.expectRevert(abi.encodeWithSelector(VedaStackFactory.AmbiguousTransferPolicy.selector, existing, newAdmin));
         factory.createStack(_nextJob(), _engineParams(), params, newAdmin);
+    }
+
+    function testAStackWithNoTransferRestrictionIsRefused() public {
+        // Zero asks the core factory for the always-allow policy, and 1 is that policy by name.
+        for (uint64 open = 0; open <= 1; open++) {
+            EarnFactory.DeployParams memory params = _coreParams(STACK_A);
+            params.transferPolicyId = open;
+            vm.prank(operator);
+            vm.expectRevert(abi.encodeWithSelector(VedaStackFactory.OpenTransferPolicy.selector, open));
+            factory.createStack(_nextJob(), _engineParams(), params, address(0));
+        }
+        assertEq(factory.engineCount(), 0);
+
+        // The two-step path is held to the same rule, and leaves the engine as it was.
+        vm.prank(operator);
+        address engine = factory.deployEngine(_nextJob(), _engineParams());
+        vm.prank(operator);
+        vm.expectRevert(abi.encodeWithSelector(VedaStackFactory.OpenTransferPolicy.selector, uint64(0)));
+        factory.finalizeStack(engine, _newPolicyParams(STACK_A), address(0));
+        assertEq(uint256(factory.stack(engine).status), uint256(VedaStackFactory.EngineStatus.Pending));
+        assertEq(VedaEngine(engine).earnVault(), address(0));
+        assertFalse(rolesAuthority.doesUserHaveRole(engine, EARN_ENGINE_ROLE));
+
+        // The administrator's own stacks are not exempt: nobody builds an open stack here.
+        vm.prank(admin);
+        factory.setRequiredStackOwner(stackOwner);
+        vm.prank(operator);
+        vm.expectRevert(abi.encodeWithSelector(VedaStackFactory.OpenTransferPolicy.selector, uint64(0)));
+        factory.finalizeStack(engine, _newPolicyParams(STACK_A), address(0));
+
+        vm.prank(operator);
+        (address earnVault,) = factory.finalizeStack(engine, _coreParams(STACK_A), address(0));
+        assertEq(StackMockShareToken(EarnVault(earnVault).earnShare()).transferPolicyId(), stackPolicyId);
+    }
+
+    function testAnExistingTransferPolicyMustBeAWhitelistSomeoneAdministers() public {
+        StackMockTip403Registry tip403 = StackMockTip403Registry(TIP403_REGISTRY_ADDRESS);
+        EarnFactory.DeployParams memory params = _coreParams(STACK_A);
+
+        // No such policy.
+        uint64 missing = stackPolicyId + 100;
+        params.transferPolicyId = missing;
+        vm.prank(operator);
+        vm.expectRevert(abi.encodeWithSelector(VedaStackFactory.TransferPolicyNotWhitelist.selector, missing));
+        factory.createStack(_nextJob(), _engineParams(), params, address(0));
+
+        // A blacklist admits every account nobody has listed yet.
+        uint64 blacklist = tip403.createPolicy(policyAdmin, 1);
+        params.transferPolicyId = blacklist;
+        vm.prank(operator);
+        vm.expectRevert(abi.encodeWithSelector(VedaStackFactory.TransferPolicyNotWhitelist.selector, blacklist));
+        factory.createStack(_nextJob(), _engineParams(), params, address(0));
+
+        // A whitelist nobody can change: no administrator, or this factory, which administers nothing.
+        address[2] memory frozen = [address(0), address(factory)];
+        for (uint256 i = 0; i < frozen.length; i++) {
+            params.transferPolicyId = tip403.createPolicy(frozen[i], 0);
+            vm.prank(operator);
+            vm.expectRevert(abi.encodeWithSelector(VedaStackFactory.InvalidTransferPolicyAdmin.selector, frozen[i]));
+            factory.createStack(_nextJob(), _engineParams(), params, address(0));
+        }
+        assertEq(factory.engineCount(), 0);
+    }
+
+    function testAnOpenStackIsNeverBroughtIn() public {
+        // A stack built outside this factory, the way they were before it: its own engine, the
+        // canonical core, and no transfer restriction. An EarnShare's policy never changes.
+        address oldEngine = engineDeployer.deploy(
+            IVedaPeripheryRegistry(address(registry)), stackOwner, MAX_RATE_AGE, "Veda Vault", "vVAULT"
+        );
+        EarnFactory.DeployParams memory params = _newPolicyParams(STACK_A);
+        params.engine = oldEngine;
+        params.controls.migrationMode = EngineMigrationMode.OperatorEnabled;
+        (address openShare, EarnVault openVault,) = earnFactory.deploy(params);
+        vm.prank(stackOwner);
+        VedaEngine(oldEngine).initializeEarnVault(address(openVault), stackOwner);
+        assertEq(StackMockShareToken(openShare).transferPolicyId(), 1);
+
+        vm.prank(operator);
+        vm.expectRevert(abi.encodeWithSelector(VedaStackFactory.OpenTransferPolicy.selector, uint64(1)));
+        factory.deployMigrationEngine(_nextJob(), _engineParams(), address(openVault));
+        assertEq(factory.engineCount(), 0);
+
+        // The same holds for a contract the operator names that only reports being a stack.
+        CounterfeitEarnVault counterfeit = new CounterfeitEarnVault(address(asset), stackOwner, 0);
+        vm.prank(operator);
+        vm.expectRevert(abi.encodeWithSelector(VedaStackFactory.OpenTransferPolicy.selector, uint64(0)));
+        factory.deployMigrationEngine(_nextJob(), _engineParams(), address(counterfeit));
+        assertEq(factory.engineCount(), 0);
+    }
+
+    /// @dev Core parameters that name no existing policy, for a build that creates its own whitelist.
+    function _newPolicyParams(bytes32 deploymentId) internal view returns (EarnFactory.DeployParams memory params) {
+        params = _coreParams(deploymentId);
+        params.transferPolicyId = 0;
     }
 
     /// @dev Publishes `unadmitted` while the Earn stacks have no access to it.

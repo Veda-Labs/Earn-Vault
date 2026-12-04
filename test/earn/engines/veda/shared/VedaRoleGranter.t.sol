@@ -444,17 +444,28 @@ contract VedaRoleStackHandler is Test {
     address[] public actors;
     address[] public engines;
     address[] public forwarders;
+    /// @dev The existing whitelist a build names when it does not create its own.
+    uint64 public immutable transferPolicyId;
     uint256 private _nonce;
 
-    constructor(VedaStackFactory factory_, VedaRoleGranter granter_, address[] memory actors_) {
+    constructor(
+        VedaStackFactory factory_,
+        VedaRoleGranter granter_,
+        address[] memory actors_,
+        uint64 transferPolicyId_
+    ) {
         factory = factory_;
         granter = granter_;
         actors = actors_;
+        transferPolicyId = transferPolicyId_;
     }
 
     function createStack(uint256 actorSeed, address owner, address policyAdmin) external {
+        EarnFactory.DeployParams memory params = _coreParams(owner);
+        // A build that names an administrator creates its own whitelist, so it names no existing one.
+        if (policyAdmin != address(0)) params.transferPolicyId = 0;
         vm.prank(_actor(actorSeed));
-        try factory.createStack(_nextJob(), _engineParams(), _coreParams(owner), policyAdmin) returns (
+        try factory.createStack(_nextJob(), _engineParams(), params, policyAdmin) returns (
             address engine, address, address
         ) {
             _track(engine);
@@ -563,6 +574,7 @@ contract VedaRoleStackHandler is Test {
     function _coreParams(address owner) private returns (EarnFactory.DeployParams memory params) {
         params.deploymentId = keccak256(abi.encode("handler", _nonce++));
         params.owner = owner;
+        params.transferPolicyId = transferPolicyId;
     }
 }
 
@@ -575,7 +587,7 @@ contract VedaRoleStackInvariantTest is VedaRoleStackTestBase {
     function setUp() public override {
         super.setUp();
         _actors = [operator, admin, pauser, stranger, stackOwner];
-        handler = new VedaRoleStackHandler(factory, granter, _actors);
+        handler = new VedaRoleStackHandler(factory, granter, _actors, stackPolicyId);
         _earnRoleBits = bytes32((uint256(1) << EARN_ENGINE_ROLE) | (uint256(1) << EARN_FORWARDER_ROLE));
 
         address[10] memory watched = _watched();
