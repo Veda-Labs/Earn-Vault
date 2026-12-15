@@ -41,5 +41,7 @@ overrides:
   # testcontainers -> archiver 7 -> archiver-utils 5 still pins glob ^10; remove when upstream upgrades.
   'archiver-utils>glob': 14.0.3
   viem: 'catalog:'
+  # CVE-2026-140009: ws auto-pong flood; viem/isows and @vitest/browser pin unpatched 8.x.
+  'ws@>=8.0.0 <8.23.1': 8.23.1
 
 shellEmulator: true
